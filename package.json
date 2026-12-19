@@ -1,0 +1,36 @@
+{
+  "name": "certcheck",
+  "version": "0.1.0",
+  "description": "Explain TLS certificate failures from the command line: validity, hostname, chain, self-signed, protocol and cipher.",
+  "type": "module",
+  "bin": {
+    "certcheck": "src/cli.ts"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/cli.ts",
+    "test": "node --test test/*.test.ts"
+  },
+  "keywords": [
+    "tls",
+    "ssl",
+    "certificate",
+    "x509",
+    "openssl",
+    "s_client",
+    "cli"
+  ],
+  "author": "Shivang Jindal",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shivang-jindal/certcheck.git"
+  }
+}

@@ -1,0 +1,155 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { main } from "../src/main.ts";
+import type { CertIO } from "../src/main.ts";
+import type { CertNode, TlsSessionInfo } from "../src/cert.ts";
+
+const NOW = new Date("2026-06-15T00:00:00Z");
+
+function cert(overrides: Partial<CertNode> = {}): CertNode {
+  return {
+    subject: "CN=example.com",
+    issuer: "CN=Test Intermediate, O=Test CA",
+    subjectAltName: "DNS:example.com",
+    validFrom: "2026-01-01T00:00:00Z",
+    validTo: "2026-12-31T00:00:00Z",
+    fingerprint: "AA:BB",
+    ...overrides,
+  };
+}
+
+function session(overrides: Partial<TlsSessionInfo> = {}): TlsSessionInfo {
+  return {
+    host: "example.com",
+    port: 443,
+    protocol: "TLSv1.3",
+    cipher: "TLS_AES_256_GCM_SHA384",
+    cipherVersion: "TLSv1.3",
+    authorized: true,
+    chain: [cert(), cert({ subject: "CN=I", issuer: "CN=R", fingerprint: "CC:DD" })],
+    ...overrides,
+  };
+}
+
+interface Capture {
+  io: CertIO;
+  out: string[];
+  err: string[];
+  calls: Array<{ host: string; port: number }>;
+}
+
+function capture(result: TlsSessionInfo | Error): Capture {
+  const out: string[] = [];
+  const err: string[] = [];
+  const calls: Array<{ host: string; port: number }> = [];
+  return {
+    out,
+    err,
+    calls,
+    io: {
+      connect: async (host, port) => {
+        calls.push({ host, port });
+        if (result instanceof Error) throw result;
+        return result;
+      },
+      stdout: (text) => out.push(text),
+      stderr: (text) => err.push(text),
+      now: () => NOW,
+    },
+  };
+}
+
+test("cli text report shows connection and certificate details", async () => {
+  const { io, out } = capture(session());
+  const code = await main(["example.com"], io);
+  assert.equal(code, 0);
+  const text = out.join("");
+  assert.match(text, /certcheck: example\.com:443/);
+  assert.match(text, /TLSv1\.3/);
+  assert.match(text, /subject {3,}CN=example\.com/);
+  assert.match(text, /problems {3,}none/);
+});
+
+test("cli --json returns the structured report", async () => {
+  const { io, out } = capture(session());
+  const code = await main(["example.com", "--json"], io);
+  assert.equal(code, 0);
+  const report = JSON.parse(out.join(""));
+  assert.equal(report.host, "example.com");
+  assert.equal(report.chainLength, 2);
+  assert.equal(report.hostnameMatch, true);
+});
+
+test("cli exits 0 for a healthy certificate", async () => {
+  const { io } = capture(session());
+  assert.equal(await main(["example.com"], io), 0);
+});
+
+test("cli exits 1 for certificate problems", async () => {
+  const broken = session({ chain: [cert({ validTo: "2026-06-01T00:00:00Z" })] });
+  const { io, out } = capture(broken);
+  assert.equal(await main(["example.com"], io), 1);
+  assert.match(out.join(""), /\[expired\]/);
+});
+
+test("cli exits 1 when the connection fails", async () => {
+  const { io, err } = capture(new Error("getaddrinfo ENOTFOUND nope.invalid"));
+  assert.equal(await main(["nope.invalid"], io), 1);
+  assert.match(err.join(""), /cannot connect to nope\.invalid:443/);
+});
+
+test("cli exits 2 without a host", async () => {
+  const { io, err } = capture(session());
+  assert.equal(await main([], io), 2);
+  assert.match(err.join(""), /missing <host>/);
+});
+
+test("cli exits 2 for an invalid port", async () => {
+  const { io, err } = capture(session());
+  assert.equal(await main(["example.com", "--port", "abc"], io), 2);
+  assert.match(err.join(""), /invalid port/);
+});
+
+test("cli exits 2 for an out-of-range port", async () => {
+  const { io } = capture(session());
+  assert.equal(await main(["example.com", "--port", "70000"], io), 2);
+});
+
+test("cli exits 2 for an unknown flag", async () => {
+  const { io, err } = capture(session());
+  assert.equal(await main(["--nope"], io), 2);
+  assert.match(err.join(""), /unknown option/);
+});
+
+test("cli --port without a value is a usage error", async () => {
+  const { io, err } = capture(session());
+  assert.equal(await main(["example.com", "--port"], io), 2);
+  assert.match(err.join(""), /--port needs a value/);
+});
+
+test("cli passes --port and --port= through to the connector", async () => {
+  const first = capture(session());
+  await main(["example.com", "--port", "8443"], first.io);
+  assert.deepEqual(first.calls[0], { host: "example.com", port: 8443 });
+  const second = capture(session());
+  await main(["example.com", "--port=9443"], second.io);
+  assert.deepEqual(second.calls[0], { host: "example.com", port: 9443 });
+});
+
+test("cli --help prints usage and exits 0", async () => {
+  const { io, out } = capture(session());
+  assert.equal(await main(["--help"], io), 0);
+  assert.match(out.join(""), /Usage:\n {2}certcheck/);
+});
+
+test("cli --version prints the version", async () => {
+  const { io, out } = capture(session());
+  assert.equal(await main(["--version"], io), 0);
+  assert.equal(out.join("").trim(), "0.1.0");
+});
+
+test("cli rejects two hosts", async () => {
+  const { io, err } = capture(session());
+  assert.equal(await main(["a.com", "b.com"], io), 2);
+  assert.match(err.join(""), /only one host/);
+});
