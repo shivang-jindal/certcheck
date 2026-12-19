@@ -1,0 +1,7 @@
+﻿{
+  "hosting": {
+    "target": "certcheck",
+    "public": "site",
+    "ignore": ["firebase.json", "**/.*"]
+  }
+}
