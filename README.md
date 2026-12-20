@@ -6,9 +6,66 @@ A zero-dependency TLS certificate inspector for Node 24. It connects to a host, 
 
 No build step, no install step: the source is TypeScript that Node 24 runs directly.
 
-## Why
+## What it solves
 
-`openssl s_client -connect host:443` prints a wall of PEM and leaves the diagnosis to you. Browser error pages hide the chain. `certcheck` prints the facts that matter (subject, issuer, SAN, validity, days left, chain length, negotiated protocol and cipher) and a short list of concrete problems.
+TLS fails with a message that names nothing useful:
+
+```
+$ curl https://api.example.com
+curl: (60) SSL certificate problem: unable to get local issuer certificate
+```
+
+Is it expired? Wrong hostname? Missing intermediate? `openssl s_client -connect host:443` prints a wall of PEM and leaves the diagnosis to you; browser error pages hide the chain. `certcheck` prints the facts that matter (subject, issuer, SAN, validity, days left, chain length, negotiated protocol and cipher) and a short list of concrete problems - and `--chain` shows every certificate the server sent with its own expiry.
+
+## Before / after
+
+Before - a vague TLS failure and a wall of PEM:
+
+```
+$ openssl s_client -connect api.example.com:443
+CONNECTED(00000003)
+depth=0 CN = api.example.com
+...
+```
+
+After - the facts and the actual problems:
+
+```
+$ certcheck api.example.com
+certcheck: api.example.com:443
+  connection    TLSv1.3, TLS_AES_256_GCM_SHA384 (TLSv1.3)
+  subject       CN=api.example.com
+  issuer        C=US, O=Let's Encrypt, CN=R11
+  valid         2026-09-01 to 2026-12-01 (12 days left)
+  SAN           DNS:api.example.com
+  chain         1 certificate(s)
+  hostname      matches
+  verified      no: unable to verify the first certificate
+  problems
+    - [incomplete-chain] only 1 certificate(s) in the chain; the server is probably not sending its intermediate certificate
+```
+
+And when you want to see the whole chain with per-cert expiry:
+
+```
+$ certcheck api.example.com --chain
+certcheck: api.example.com:443 chain (2 certificates)
+  0  CN=api.example.com  [leaf]
+     issuer   C=US, O=Let's Encrypt, CN=R11
+     expires  2026-12-01  (12 days left)
+  1  C=US, O=Let's Encrypt, CN=R11  [last sent]
+     issuer   C=US, O=ISRG, CN=ISRG Root X1
+     expires  2027-03-12  (112 days left)
+```
+
+## When to use it
+
+- `curl` / a browser / a deploy fails TLS and you need the actual reason.
+- A certificate is about to expire and you want per-cert days left
+  (`--chain`).
+- After moving to a new host or proxy: is the intermediate still sent?
+- A wildcard or SAN does not match the hostname you actually call.
+- You need a report to paste into a ticket (`--markdown`).
 
 ## Install
 
@@ -33,12 +90,20 @@ There are no runtime or development dependencies.
 
 ```sh
 certcheck <host> [--port 443] [--json | --markdown <report.md>]
+certcheck <host> [--port 443] --chain [--json]
 ```
 
 Check a site:
 
 ```sh
 node src/cli.ts github.com
+```
+
+The chain only, with per-cert expiry:
+
+```sh
+node src/cli.ts github.com --chain
+node src/cli.ts github.com --chain --json
 ```
 
 Check a non-standard port:
@@ -65,12 +130,14 @@ node src/cli.ts github.com --markdown -
 | Option | Meaning |
 | --- | --- |
 | `--port <n>` | Port to connect to. Default `443`. Also accepts `--port=8443`. |
+| `--chain` | Print only the certificate chain, one block per certificate with its expiry, days left and expired flag. With `--json`: `{ host, port, chainLength, chain }`. |
 | `--json` | Print JSON instead of text. |
 | `--markdown <file>` | Write a Markdown report (facts table, problems, chain) instead of text. `-` prints it to stdout. |
 | `-h`, `--help` | Show help. |
 | `-v`, `--version` | Show the version. |
 
-`--json` and `--markdown` are mutually exclusive.
+`--json` and `--markdown` are mutually exclusive, and so are `--chain` and
+`--markdown` (the Markdown report already includes the chain).
 
 ## What it checks
 

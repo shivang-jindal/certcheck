@@ -158,6 +158,40 @@ test("cli rejects two hosts", async () => {
   assert.match(err.join(""), /only one host/);
 });
 
+test("cli --chain prints only the chain with per-cert expiry", async () => {
+  const { io, out } = capture(session());
+  assert.equal(await main(["example.com", "--chain"], io), 0);
+  const text = out.join("");
+  assert.match(text, /^certcheck: example\.com:443 chain \(2 certificates\)$/m);
+  assert.match(text, /0 {2}CN=example\.com {2}\[leaf\]/);
+  assert.match(text, /expires {2}2026-12-31 {2}\(199 days left\)/);
+  assert.match(text, /1 {2}CN=I {2}\[last sent\]/);
+  assert.ok(!text.includes("connection"));
+  assert.ok(!text.includes("problems"));
+});
+
+test("cli --chain marks an expired certificate", async () => {
+  const broken = session({ chain: [cert({ validTo: "2026-06-01T00:00:00Z" }), cert({ subject: "CN=I", issuer: "CN=R" })] });
+  const { io, out } = capture(broken);
+  assert.equal(await main(["example.com", "--chain"], io), 1);
+  assert.match(out.join(""), /expires {2}2026-06-01 {2}EXPIRED, 14 days ago/);
+});
+
+test("cli --chain --json prints only the chain", async () => {
+  const { io, out } = capture(session());
+  await main(["example.com", "--chain", "--json"], io);
+  const data = JSON.parse(out.join(""));
+  assert.deepEqual(Object.keys(data), ["host", "port", "chainLength", "chain"]);
+  assert.equal(data.chain[0].daysLeft, 199);
+  assert.equal(data.chain[0].expired, false);
+});
+
+test("cli rejects --chain with --markdown", async () => {
+  const { io, err } = capture(session());
+  assert.equal(await main(["example.com", "--chain", "--markdown", "-"], io), 2);
+  assert.match(err.join(""), /cannot be combined/);
+});
+
 test("cli --markdown - prints a Markdown report", async () => {
   const { io, out } = capture(session());
   const code = await main(["example.com", "--markdown", "-"], io);

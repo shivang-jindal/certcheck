@@ -14,6 +14,7 @@ export interface ParsedArgs {
   port: number;
   json: boolean;
   markdown: string | null;
+  chain: boolean;
   help: boolean;
   version: boolean;
 }
@@ -22,6 +23,7 @@ export const HELP = `certcheck - find out why TLS fails for a host
 
 Usage:
   certcheck <host> [--port 443] [--json | --markdown <report.md>]
+  certcheck <host> [--port 443] --chain [--json]
 
 Connects with node:tls (verification is not enforced, so broken
 certificates can still be inspected) and reports:
@@ -32,7 +34,10 @@ certificates can still be inspected) and reports:
 
 Options:
   --port <n>          Port to connect to. Default 443.
-  --json              Print a machine-readable report.
+  --chain             Print only the certificate chain, one block per
+                      certificate with its own expiry and days left.
+  --json              Print a machine-readable report (with --chain: only
+                      host, port, chainLength and chain).
   --markdown <file>   Write a Markdown report instead. Use - for stdout.
   -h, --help          Show this help.
   -v, --version       Show the version.
@@ -48,10 +53,11 @@ export const VERSION = "0.1.0";
 export class UsageError extends Error {}
 
 export function parseArgs(argv: string[]): ParsedArgs {
-  const parsed: ParsedArgs = { host: null, port: 443, json: false, markdown: null, help: false, version: false };
+  const parsed: ParsedArgs = { host: null, port: 443, json: false, markdown: null, chain: false, help: false, version: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === "--json") parsed.json = true;
+    else if (arg === "--chain") parsed.chain = true;
     else if (arg === "-h" || arg === "--help") parsed.help = true;
     else if (arg === "-v" || arg === "--version") parsed.version = true;
     else if (arg === "--markdown") {
@@ -74,6 +80,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     else throw new UsageError(`only one host can be checked at a time (got "${parsed.host}" and "${arg}")`);
   }
   if (parsed.json && parsed.markdown !== null) throw new UsageError("--json and --markdown cannot be combined");
+  if (parsed.chain && parsed.markdown !== null) throw new UsageError("--chain and --markdown cannot be combined (the Markdown report already includes the chain)");
   return parsed;
 }
 
@@ -162,6 +169,32 @@ export function renderMarkdown(report: CertReport): string {
   return lines.join("\n");
 }
 
+/** Only the chain, one block per certificate, each with its own expiry. */
+export function renderChain(report: CertReport): string {
+  const count = report.chain.length;
+  const lines: string[] = [`certcheck: ${report.host}:${report.port} chain (${count} certificate${count === 1 ? "" : "s"})`];
+  if (count === 0) {
+    lines.push("  the server did not present a certificate");
+    return lines.join("\n");
+  }
+  report.chain.forEach((node, index) => {
+    const role = index === 0 ? "leaf" : index === count - 1 ? "last sent" : "intermediate";
+    lines.push(`  ${index}  ${node.subject}  [${role}]`);
+    lines.push(`     issuer   ${node.issuer}`);
+    if (node.validTo === null) {
+      lines.push("     expires  unknown");
+    } else if (node.expired) {
+      const ago = node.daysLeft === null ? "" : `, ${Math.abs(node.daysLeft)} days ago`;
+      lines.push(`     expires  ${dateOnly(node.validTo)}  EXPIRED${ago}`);
+    } else {
+      const left = node.daysLeft === null ? "" : `  (${node.daysLeft} days left)`;
+      lines.push(`     expires  ${dateOnly(node.validTo)}${left}`);
+    }
+    if (node.selfSigned) lines.push("     note     self-signed (subject equals issuer)");
+  });
+  return lines.join("\n");
+}
+
 export async function main(argv: string[], io: CertIO): Promise<number> {
   let args: ParsedArgs;
   try {
@@ -208,6 +241,12 @@ export async function main(argv: string[], io: CertIO): Promise<number> {
         return 2;
       }
       io.stdout(`certcheck: wrote ${args.markdown}\n`);
+    }
+  } else if (args.chain) {
+    if (args.json) {
+      io.stdout(`${JSON.stringify({ host: report.host, port: report.port, chainLength: report.chainLength, chain: report.chain }, null, 2)}\n`);
+    } else {
+      io.stdout(`${renderChain(report)}\n`);
     }
   } else if (args.json) io.stdout(`${JSON.stringify(report, null, 2)}\n`);
   else io.stdout(`${renderText(report)}\n`);

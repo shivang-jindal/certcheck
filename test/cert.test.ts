@@ -218,6 +218,27 @@ test("summarizeChain marks self-issued nodes", () => {
   assert.equal(summary[1]!.selfSigned, true);
 });
 
+test("summarizeChain computes per-node expiry when given now", () => {
+  const summary = summarizeChain(
+    [
+      cert({ validTo: "2026-12-31T00:00:00Z" }),
+      cert({ subject: "CN=old", issuer: "CN=root", validTo: "2026-06-01T00:00:00Z" }),
+    ],
+    NOW,
+  );
+  assert.equal(summary[0]!.daysLeft, 199);
+  assert.equal(summary[0]!.expired, false);
+  assert.equal(summary[1]!.daysLeft, -14);
+  assert.equal(summary[1]!.expired, true);
+  assert.equal(summary[1]!.validFrom, "2026-01-01T00:00:00.000Z");
+});
+
+test("summarizeChain leaves daysLeft null without now", () => {
+  const summary = summarizeChain([cert()]);
+  assert.equal(summary[0]!.daysLeft, null);
+  assert.equal(summary[0]!.expired, false);
+});
+
 test("nameToString formats subject objects", () => {
   assert.equal(nameToString({ CN: "example.com", O: "Acme" }), "CN=example.com, O=Acme");
   assert.equal(nameToString("CN=plain"), "CN=plain");

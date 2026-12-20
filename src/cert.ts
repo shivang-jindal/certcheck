@@ -44,7 +44,11 @@ export interface CertProblem {
 export interface ChainSummary {
   subject: string;
   issuer: string;
+  validFrom: string | null;
   validTo: string | null;
+  /** Whole days until validTo, rounded down and negative after expiry (null without `now`). */
+  daysLeft: number | null;
+  expired: boolean;
   selfSigned: boolean;
 }
 
@@ -163,13 +167,20 @@ function normalizeName(name: string): string {
     .join(",");
 }
 
-export function summarizeChain(chain: CertNode[]): ChainSummary[] {
-  return chain.map((node) => ({
-    subject: node.subject,
-    issuer: node.issuer,
-    validTo: parseDate(node.validTo)?.toISOString() ?? null,
-    selfSigned: normalizeName(node.subject) === normalizeName(node.issuer),
-  }));
+export function summarizeChain(chain: CertNode[], now: Date | null = null): ChainSummary[] {
+  return chain.map((node) => {
+    const validFrom = parseDate(node.validFrom);
+    const validTo = parseDate(node.validTo);
+    return {
+      subject: node.subject,
+      issuer: node.issuer,
+      validFrom: validFrom?.toISOString() ?? null,
+      validTo: validTo?.toISOString() ?? null,
+      daysLeft: validTo === null || now === null ? null : Math.floor((validTo.getTime() - now.getTime()) / 86_400_000),
+      expired: validTo !== null && now !== null && now.getTime() > validTo.getTime(),
+      selfSigned: normalizeName(node.subject) === normalizeName(node.issuer),
+    };
+  });
 }
 
 const EXPLAINED_ERROR = /expired|self[- ]signed|hostname|altnames|unable to verify the first certificate|unable to get local issuer|certificate has expired/i;
@@ -178,7 +189,7 @@ export function analyzeSession(info: TlsSessionInfo, now: Date): CertReport {
   const chain = info.chain;
   const leaf = chain[0];
   const problems: CertProblem[] = [];
-  const summarized = summarizeChain(chain);
+  const summarized = summarizeChain(chain, now);
   const authorizationError = info.authorizationError && info.authorizationError.length > 0
     ? info.authorizationError
     : null;
