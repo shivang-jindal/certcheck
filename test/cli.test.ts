@@ -35,16 +35,19 @@ interface Capture {
   io: CertIO;
   out: string[];
   err: string[];
+  writes: Array<{ path: string; content: string }>;
   calls: Array<{ host: string; port: number }>;
 }
 
 function capture(result: TlsSessionInfo | Error): Capture {
   const out: string[] = [];
   const err: string[] = [];
+  const writes: Array<{ path: string; content: string }> = [];
   const calls: Array<{ host: string; port: number }> = [];
   return {
     out,
     err,
+    writes,
     calls,
     io: {
       connect: async (host, port) => {
@@ -52,6 +55,7 @@ function capture(result: TlsSessionInfo | Error): Capture {
         if (result instanceof Error) throw result;
         return result;
       },
+      writeFile: (path, content) => writes.push({ path, content }),
       stdout: (text) => out.push(text),
       stderr: (text) => err.push(text),
       now: () => NOW,
@@ -152,4 +156,59 @@ test("cli rejects two hosts", async () => {
   const { io, err } = capture(session());
   assert.equal(await main(["a.com", "b.com"], io), 2);
   assert.match(err.join(""), /only one host/);
+});
+
+test("cli --markdown - prints a Markdown report", async () => {
+  const { io, out } = capture(session());
+  const code = await main(["example.com", "--markdown", "-"], io);
+  assert.equal(code, 0);
+  const text = out.join("");
+  assert.match(text, /^# certcheck: example\.com:443$/m);
+  assert.match(text, /\| Subject \| CN=example\.com \|/);
+  assert.match(text, /\| Hostname \| matches \|/);
+  assert.match(text, /## Problems\n\nNo problems found\./);
+  assert.match(text, /## Chain/);
+  assert.match(text, /\| 1 \| CN=I \| CN=R \|/);
+});
+
+test("cli --markdown <file> writes the report and says where", async () => {
+  const broken = session({ chain: [cert({ validTo: "2026-06-01T00:00:00Z" })] });
+  const { io, out, writes } = capture(broken);
+  const code = await main(["example.com", "--markdown", "report.md"], io);
+  assert.equal(code, 1);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0]!.path, "report.md");
+  assert.match(writes[0]!.content, /\[expired\]/);
+  assert.match(out.join(""), /wrote report\.md/);
+});
+
+test("cli --markdown escapes pipes in values", async () => {
+  const weird = session({ chain: [cert({ subject: "CN=a|b" })] });
+  const { io, out } = capture(weird);
+  await main(["example.com", "--markdown", "-"], io);
+  assert.match(out.join(""), /CN=a\\\|b/);
+});
+
+test("cli rejects --json with --markdown", async () => {
+  const { io, err } = capture(session());
+  assert.equal(await main(["example.com", "--json", "--markdown", "-"], io), 2);
+  assert.match(err.join(""), /cannot be combined/);
+});
+
+test("cli --markdown without a value is a usage error", async () => {
+  const { io, err } = capture(session());
+  assert.equal(await main(["example.com", "--markdown"], io), 2);
+  assert.match(err.join(""), /--markdown needs a file path/);
+});
+
+test("cli exits 2 when the Markdown report cannot be written", async () => {
+  const captured = capture(session());
+  const io: CertIO = {
+    ...captured.io,
+    writeFile: () => {
+      throw new Error("disk full");
+    },
+  };
+  assert.equal(await main(["example.com", "--markdown", "report.md"], io), 2);
+  assert.match(captured.err.join(""), /cannot write report\.md: disk full/);
 });

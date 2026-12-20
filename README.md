@@ -32,7 +32,7 @@ There are no runtime or development dependencies.
 ## Usage
 
 ```sh
-certcheck <host> [--port 443] [--json]
+certcheck <host> [--port 443] [--json | --markdown <report.md>]
 ```
 
 Check a site:
@@ -53,14 +53,24 @@ Machine-readable output:
 node src/cli.ts github.com --json
 ```
 
+A Markdown report you can paste into an issue or a ticket (use `-` for stdout):
+
+```sh
+node src/cli.ts github.com --markdown report.md
+node src/cli.ts github.com --markdown -
+```
+
 ### Options
 
 | Option | Meaning |
 | --- | --- |
 | `--port <n>` | Port to connect to. Default `443`. Also accepts `--port=8443`. |
 | `--json` | Print JSON instead of text. |
+| `--markdown <file>` | Write a Markdown report (facts table, problems, chain) instead of text. `-` prints it to stdout. |
 | `-h`, `--help` | Show help. |
 | `-v`, `--version` | Show the version. |
+
+`--json` and `--markdown` are mutually exclusive.
 
 ## What it checks
 
@@ -79,7 +89,7 @@ Verification is deliberately not enforced during the connection, so a broken cer
 | --- | --- |
 | `0` | Certificate is fine |
 | `1` | Problems found, or the connection failed |
-| `2` | Invalid usage |
+| `2` | Invalid usage, or the report could not be written |
 
 ## Limits
 

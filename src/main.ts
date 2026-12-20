@@ -3,6 +3,7 @@ import { analyzeSession } from "./cert.ts";
 
 export interface CertIO {
   connect(host: string, port: number): Promise<TlsSessionInfo>;
+  writeFile(path: string, content: string): void;
   stdout(text: string): void;
   stderr(text: string): void;
   now(): Date;
@@ -12,6 +13,7 @@ export interface ParsedArgs {
   host: string | null;
   port: number;
   json: boolean;
+  markdown: string | null;
   help: boolean;
   version: boolean;
 }
@@ -19,7 +21,7 @@ export interface ParsedArgs {
 export const HELP = `certcheck - find out why TLS fails for a host
 
 Usage:
-  certcheck <host> [--port 443] [--json]
+  certcheck <host> [--port 443] [--json | --markdown <report.md>]
 
 Connects with node:tls (verification is not enforced, so broken
 certificates can still be inspected) and reports:
@@ -29,15 +31,16 @@ certificates can still be inspected) and reports:
   hostname mismatch, incomplete chain and the TLS verification error.
 
 Options:
-  --port <n>     Port to connect to. Default 443.
-  --json         Print a machine-readable report.
-  -h, --help     Show this help.
-  -v, --version  Show the version.
+  --port <n>          Port to connect to. Default 443.
+  --json              Print a machine-readable report.
+  --markdown <file>   Write a Markdown report instead. Use - for stdout.
+  -h, --help          Show this help.
+  -v, --version       Show the version.
 
 Exit codes:
   0  certificate is fine
   1  problems found, or the connection failed
-  2  invalid usage
+  2  invalid usage, or the report could not be written
 `;
 
 export const VERSION = "0.1.0";
@@ -45,13 +48,21 @@ export const VERSION = "0.1.0";
 export class UsageError extends Error {}
 
 export function parseArgs(argv: string[]): ParsedArgs {
-  const parsed: ParsedArgs = { host: null, port: 443, json: false, help: false, version: false };
+  const parsed: ParsedArgs = { host: null, port: 443, json: false, markdown: null, help: false, version: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === "--json") parsed.json = true;
     else if (arg === "-h" || arg === "--help") parsed.help = true;
     else if (arg === "-v" || arg === "--version") parsed.version = true;
-    else if (arg === "--port") {
+    else if (arg === "--markdown") {
+      const value = argv[i + 1];
+      if (value === undefined) throw new UsageError("--markdown needs a file path (use - for stdout)");
+      i += 1;
+      parsed.markdown = value;
+    } else if (arg.startsWith("--markdown=")) {
+      parsed.markdown = arg.slice("--markdown=".length);
+      if (!parsed.markdown) throw new UsageError("--markdown needs a file path (use - for stdout)");
+    } else if (arg === "--port") {
       const value = argv[i + 1];
       if (value === undefined) throw new UsageError("--port needs a value");
       i += 1;
@@ -62,6 +73,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     else if (parsed.host === null) parsed.host = arg;
     else throw new UsageError(`only one host can be checked at a time (got "${parsed.host}" and "${arg}")`);
   }
+  if (parsed.json && parsed.markdown !== null) throw new UsageError("--json and --markdown cannot be combined");
   return parsed;
 }
 
@@ -109,6 +121,47 @@ export function renderText(report: CertReport): string {
   return lines.join("\n");
 }
 
+function cell(value: string): string {
+  return value.replace(/\|/g, "\\|");
+}
+
+/** A Markdown report that can be pasted into an issue, a ticket or a PR. */
+export function renderMarkdown(report: CertReport): string {
+  const lines: string[] = [];
+  const cipher = `${report.cipher ?? "unknown"}${report.cipherVersion ? ` (${report.cipherVersion})` : ""}`;
+  lines.push(`# certcheck: ${report.host}:${report.port}`, "");
+  lines.push("| Fact | Value |", "| --- | --- |");
+  lines.push(`| Connection | ${cell(`${report.protocol ?? "unknown"}, ${cipher}`)} |`);
+  lines.push(`| Subject | ${cell(report.subject ?? "none")} |`);
+  lines.push(`| Issuer | ${cell(report.issuer ?? "none")} |`);
+  lines.push(
+    `| Valid | ${cell(`${dateOnly(report.validFrom)} to ${dateOnly(report.validTo)}${report.daysLeft === null ? "" : ` (${report.daysLeft} days left)`}`)} |`,
+  );
+  lines.push(`| SAN | ${cell(report.subjectAltName ?? "none")} |`);
+  lines.push(`| Chain | ${report.chainLength} certificate(s) |`);
+  lines.push(
+    `| Hostname | ${report.hostnameMatch === null ? "cannot be checked" : report.hostnameMatch ? "matches" : "does NOT match"} |`,
+  );
+  lines.push(`| Verified | ${report.authorized ? "yes" : cell(`no${report.authorizationError ? `: ${report.authorizationError}` : ""}`)} |`);
+
+  lines.push("", "## Problems", "");
+  if (report.problems.length === 0) {
+    lines.push("No problems found.");
+  } else {
+    for (const problem of report.problems) lines.push(`- **[${problem.kind}]** ${problem.message}`);
+  }
+
+  if (report.chain.length > 1) {
+    lines.push("", "## Chain", "", "| # | Subject | Issuer | Expires |", "| --- | --- | --- | --- |");
+    report.chain.forEach((node, index) => {
+      lines.push(`| ${index} | ${cell(node.subject)} | ${cell(node.issuer)} | ${dateOnly(node.validTo)} |`);
+    });
+  }
+
+  lines.push("");
+  return lines.join("\n");
+}
+
 export async function main(argv: string[], io: CertIO): Promise<number> {
   let args: ParsedArgs;
   try {
@@ -143,7 +196,20 @@ export async function main(argv: string[], io: CertIO): Promise<number> {
   }
 
   const report = analyzeSession(session, io.now());
-  if (args.json) io.stdout(`${JSON.stringify(report, null, 2)}\n`);
+  if (args.markdown !== null) {
+    const document = renderMarkdown(report);
+    if (args.markdown === "-") {
+      io.stdout(document);
+    } else {
+      try {
+        io.writeFile(args.markdown, document);
+      } catch (error) {
+        io.stderr(`certcheck: cannot write ${args.markdown}: ${(error as Error).message}`);
+        return 2;
+      }
+      io.stdout(`certcheck: wrote ${args.markdown}\n`);
+    }
+  } else if (args.json) io.stdout(`${JSON.stringify(report, null, 2)}\n`);
   else io.stdout(`${renderText(report)}\n`);
   return report.problems.length > 0 ? 1 : 0;
 }
